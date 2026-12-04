@@ -79,7 +79,7 @@ a{color:#8fe6b4}
 <body>
 <header>
   <div class="batgif batlogo" role="img" aria-label="Ghost Hunter bat"></div>
-  <div><h1>Ghost Hunter</h1><div class="tag">Bat Counter</div><div class="sub">Ghost bat ID · mobile v5.1 (build 5125)</div></div>
+  <div><h1>Ghost Hunter</h1><div class="tag">Bat Counter</div><div class="sub">Ghost bat ID · mobile v5.1 (build 5126)</div></div>
   <div class="lock" id="lock">🔒 Private</div>
 </header>
 <nav>
@@ -722,8 +722,10 @@ async function fastFrames(file, onFrame, shouldStop, onTotal) {
     const fg = new Uint8Array(N), fg2 = new Uint8Array(N), lab = new Int32Array(N);
     let frames = 0, nextId = 0, tracks = new Map();
     const events = [];
-    // ---- other animals (quolls, wallabies, cattle, snakes...): big or slow things that stay a while ----
-    const animalMin = Math.max(o.minArea * 4, 300 * (w / 960) ** 2);
+    // ---- other animals (quolls, wallabies, cattle, snakes...): decided by SHAPE and MOVEMENT only, never by size or how close ----
+    // Size is only a floor for what gets watched. A bat flaps (its shape changes every frame) and flies fast for its size;
+    // an animal keeps a steady shape and walks or crawls.
+    const animalMin = Math.max(o.minArea * 4, 60 * (w / 960) ** 2);
     let blobs = [], aTracks = [];
     const animalSegs = [];
     function grayCrop(gray, box) {   // a small picture of the animal (longest side 96 px)
@@ -738,12 +740,15 @@ async function fastFrames(file, onFrame, shouldStop, onTotal) {
       const ar = tr.areas.slice().sort((a, b) => a - b), body = Math.sqrt(ar[ar.length >> 1]);
       const dur = tr.t1 - tr.t0, disp = Math.hypot(tr.ext[2] - tr.ext[0], tr.ext[3] - tr.ext[1]);
       const speed = tr.path / Math.max(dur, 0.01) / body;   // body lengths per second (bats: hundreds)
-      if (tr.n >= 12 && dur >= 0.8 && disp >= 1.5 * body && speed < 12) {
+      const med = (L) => { if (!L.length) return 1; const q = L.slice().sort((a, b) => a - b); return q[q.length >> 1]; };
+      const flapArea = med(tr.fA), flapShape = med(tr.fS);   // bats: shape jumps every wingbeat; animals: steady
+      const steady = flapArea < 0.12 && flapShape < 0.12;
+      if (tr.n >= 20 && dur >= 2 && disp >= 1.5 * body && speed < 4 && steady) {
         const asp = tr.asp.slice().sort((a, b) => a - b), net = Math.hypot(tr.pts[tr.pts.length - 1][0] - tr.pts[0][0], (tr.pts[tr.pts.length - 1][1] - tr.pts[0][1]) * h / w) * w;
         const move = { body_lengths_per_s: +speed.toFixed(2), straightness: +(tr.path > 0 ? Math.min(1, net / tr.path) : 0).toFixed(3),
           still_pct: +(100 * tr.still / Math.max(1, tr.steps)).toFixed(1), seen_pct: +(100 * tr.n / Math.max(1, tr.n + tr.gaps)).toFixed(1),
           up_down_pct: +(100 * tr.sy / Math.max(1e-6, tr.sx + tr.sy)).toFixed(1), width_to_height: +asp[asp.length >> 1].toFixed(2),
-          size_pct: +(100 * body / w).toFixed(2), seconds: +dur.toFixed(2), path: tr.pts };
+          size_pct: +(100 * body / w).toFixed(2), seconds: +dur.toFixed(2), flap_area: +flapArea.toFixed(3), flap_shape: +flapShape.toFixed(3), path: tr.pts };
         animalSegs.push({ t0: tr.t0, t1: tr.t1, box: tr.box.slice(), best: tr.best, body, move, c: [(tr.ext[0] + tr.ext[2]) / 2, (tr.ext[1] + tr.ext[3]) / 2] });
       }
     }
@@ -756,7 +761,10 @@ async function fastFrames(file, onFrame, shouldStop, onTotal) {
         if (ut.has(ti) || ub.has(bi)) continue; ut.add(ti); ub.add(bi);
         const tr = aTracks[ti], b = blobs[bi], dx = b.c[0] - tr.c[0], dy = b.c[1] - tr.c[1], stepD = Math.hypot(dx, dy);
         tr.sx += Math.abs(dx); tr.sy += Math.abs(dy); tr.steps++; if (stepD < 0.04 * Math.sqrt(b.area)) tr.still++;
-        tr.asp.push(b.box[2] / Math.max(1, b.box[3])); if (tr.asp.length > 300) tr.asp.shift();
+        const aspNow = b.box[2] / Math.max(1, b.box[3]), aspPrev = tr.asp[tr.asp.length - 1];
+        tr.fA.push(Math.abs(b.area - tr.lastA) / Math.max(b.area, tr.lastA, 1)); tr.lastA = b.area; if (tr.fA.length > 300) tr.fA.shift();
+        tr.fS.push(Math.abs(Math.log(aspNow / Math.max(1e-3, aspPrev)))); if (tr.fS.length > 300) tr.fS.shift();
+        tr.asp.push(aspNow); if (tr.asp.length > 300) tr.asp.shift();
         if (tr.n % 3 === 0 && tr.pts.length < 80) tr.pts.push([+(b.c[0] / w).toFixed(3), +(b.c[1] / h).toFixed(3), +t.toFixed(2)]);
         tr.path += stepD; tr.c = b.c; tr.t1 = t; tr.n++; tr.missed = 0; tr.areas.push(b.area); if (tr.areas.length > 300) tr.areas.shift();
         tr.ext = [Math.min(tr.ext[0], b.c[0]), Math.min(tr.ext[1], b.c[1]), Math.max(tr.ext[2], b.c[0]), Math.max(tr.ext[3], b.c[1])];
@@ -765,7 +773,7 @@ async function fastFrames(file, onFrame, shouldStop, onTotal) {
         if (b.area > tr.best.area && tr.n % 3 === 0) tr.best = { t, area: b.area, box: b.box, crop: grayCrop(gray, b.box) };
       }
       aTracks = aTracks.filter((tr, ti) => { if (ut.has(ti)) return true; tr.gaps = (tr.gaps || 0) + 1; if (++tr.missed > maxMiss) { tr.gaps -= tr.missed; animalEnd(tr); return false; } return true; });
-      blobs.forEach((b, bi) => { if (!ub.has(bi) && aTracks.length < 40) aTracks.push({ c: b.c, t0: t, t1: t, n: 1, missed: 0, gaps: 0, path: 0, areas: [b.area], sx: 0, sy: 0, steps: 0, still: 0, asp: [b.box[2] / Math.max(1, b.box[3])], pts: [[+(b.c[0] / w).toFixed(3), +(b.c[1] / h).toFixed(3), +t.toFixed(2)]], ext: [b.c[0], b.c[1], b.c[0], b.c[1]], box: b.box.slice(), best: { t, area: b.area, box: b.box, crop: grayCrop(gray, b.box) } }); });
+      blobs.forEach((b, bi) => { if (!ub.has(bi) && aTracks.length < 80) aTracks.push({ c: b.c, t0: t, t1: t, n: 1, fA: [], fS: [], lastA: b.area, missed: 0, gaps: 0, path: 0, areas: [b.area], sx: 0, sy: 0, steps: 0, still: 0, asp: [b.box[2] / Math.max(1, b.box[3])], pts: [[+(b.c[0] / w).toFixed(3), +(b.c[1] / h).toFixed(3), +t.toFixed(2)]], ext: [b.c[0], b.c[1], b.c[0], b.c[1]], box: b.box.slice(), best: { t, area: b.area, box: b.box, crop: grayCrop(gray, b.box) } }); });
     }
     function finish() {   // after the last frame: group the animal sightings into visits, and spot "bats" that were the animal
       aTracks.forEach(animalEnd); aTracks = [];
@@ -1411,7 +1419,7 @@ async function countOne() {
   const visits = counter.finish ? counter.finish() : [];
   const animals = visits.map((v, i) => ({ i, t0: v.t0, t1: v.t1, box: v.box, img: grayToURL(v.best.crop), best: v.best.box, bestT: v.best.t,
     sizePct: 100 * v.body / pw, dur: v.t1 - v.t0, moves: v.moves, tag: null }));
-  counter.events.forEach((e) => { if (e.animal != null) { e.ok = false; e.autoAnimal = true; } });
+  counter.events.forEach((e) => { if (e.animal != null) e.nearAnimal = true; });   // flagged only: still counted as a bat
   $("vstat").textContent = "Listening to the sound for each bat…"; await yieldUI();
   const vz = (q) => [q[0] * video.videoWidth / setupCv.width, q[1] * video.videoHeight / setupCv.height];
   const zone = line.poly ? { poly: line.poly.map(vz) } : line.box ? { box: [...vz(line.box.slice(0, 2)), ...vz(line.box.slice(2))] } : { a: vz(line.a), b: vz(line.b) };
@@ -1498,7 +1506,8 @@ function refreshReview() {
     const ib = row.querySelector("[data-insect]"); if (ib) ib.classList.toggle("on", e.notBat === "insect");
     const sl = row.querySelector(".spLine");
     if (sl) sl.innerHTML = e.notBat === "insect" ? `<span class="mut">🦟 Insect: not counted.</span>`
-      : e.animal != null && e.ok === false && e.autoAnimal ? `<span class="mut">🦘 Moved with animal visit #${e.animal + 1}, so it isn't counted. Tap ✔ Bat if it really was a bat.</span>` : speciesChip(e.final);
+      : e.animal != null && e.ok === false && e.autoAnimal ? `<span class="mut">🦘 Moved with animal visit #${e.animal + 1}, so it isn't counted. Tap ✔ Bat if it really was a bat.</span>`
+      : e.nearAnimal && e.ok !== false ? `<span class="mut">🦘 Seen during animal visit #${e.animal + 1}. Still counted as a bat; tap ✖ if it wasn't one.</span> ` + speciesChip(e.final) : speciesChip(e.final);
   });
   if (reviewIdx >= 0 && ev[reviewIdx]) { $("replayGhost").classList.toggle("on", ev[reviewIdx].tag === "ghost"); $("replayOther").classList.toggle("on", ev[reviewIdx].tag === "other"); }
   if (reviewIdx >= 0 && ev[reviewIdx]) { $("replayOk").classList.toggle("on", ev[reviewIdx].ok === true && !ev[reviewIdx].tag); $("replayNo").classList.toggle("on", ev[reviewIdx].ok === false);
@@ -1896,9 +1905,9 @@ function renderAnimals() {
   const A = (curRun && curRun.animals) || [];
   $("aniCard").classList.toggle("hide", !curRun);
   $("aniPlay").style.display = "none"; try { $("aniVid").pause(); } catch (_) {}
-  const nB = reviewEvents.filter((e) => e.autoAnimal && e.ok === false).length;
+  const nB = reviewEvents.filter((e) => e.nearAnimal && e.ok !== false).length;
   $("aniNote").innerHTML = A.length ? `Found <b>${A.length}</b> visit${A.length > 1 ? "s" : ""} by something bigger or slower than a bat. Watch each one and pick what it was. Your answers are saved to the animal labels file.` +
-    (nB ? `<br>${nB} "bat${nB > 1 ? "s" : ""}" that moved with an animal ${nB > 1 ? "were" : "was"} left out of the bat count.` : "")
+    (nB ? `<br>${nB} bat${nB > 1 ? "s were" : " was"} seen during an animal visit. ${nB > 1 ? "They are" : "It is"} still counted; check ${nB > 1 ? "them" : "it"} in the list.` : "")
     : "No other animals were seen in this video.";
   $("aniList").innerHTML = A.map((a, i) => `<div class="ev"><img src="${a.img}" alt=""><div style="flex:1"><b>Visit #${i + 1}</b> <span class="mut">${fmtT(a.t0)}–${fmtT(a.t1)}${clockOf(a.t0) ? " · " + clockOf(a.t0) : ""}</span>
       <div class="mut" style="font-size:13px">${a.tag ? "✔ " + (animalGroup(a.tag) ? animalGroup(a.tag) + " · " : "") + animalName(a.tag) : "Looks like a " + guessSize(a) + "."}</div>
